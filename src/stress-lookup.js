@@ -82,8 +82,25 @@
     return m;
   }());
 
+  // Accept an ArrayBuffer or any ArrayBufferView (Node Buffer / Uint8Array).
+  // Passing a Buffer directly to `new Uint32Array(buf)` widens every byte into
+  // its own 32-bit word, silently corrupting FSA decoding; copying into an
+  // aligned ArrayBuffer preserves the exact edge encoding regardless of offset.
+  function asAlignedArrayBuffer(buf) {
+    var view;
+    if (buf instanceof ArrayBuffer) view = new Uint8Array(buf);
+    else if (ArrayBuffer.isView(buf)) view = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    else throw new TypeError('StressMarkerDict expects an ArrayBuffer or ArrayBufferView');
+    if (view.byteLength % 4 !== 0) {
+      throw new RangeError('StressMarkerDict FSA byte length must be a multiple of 4');
+    }
+    var copy = new Uint8Array(view.byteLength);
+    copy.set(view);
+    return copy.buffer;
+  }
+
   function StressMarkerDict(buf) {
-    this.fsa = new Uint32Array(buf);
+    this.fsa = new Uint32Array(asAlignedArrayBuffer(buf));
   }
 
   StressMarkerDict.prototype._nodeEdges = function (j) {
@@ -101,6 +118,7 @@
   // (russian-stress-marker's own content_script also takes the first/only
   // match — homographs are deliberately left unstressed upstream.)
   StressMarkerDict.prototype.lookup = function (word) {
+    if (typeof word !== 'string' || !word) return null;
     var self = this;
     var result = null;
     var candidate = [];
@@ -146,6 +164,7 @@
   // any layer knows it, otherwise null (caller should fall back to
   // vosk-tts's own dictionary / unstressed G2P, unchanged).
   StressLookup.prototype.getPlusForm = function (word) {
+    if (typeof word !== 'string' || !word) return null;
     var w = word.toLowerCase();
     if (this.customTerms && this.customTerms.has(w)) return this.customTerms.get(w);
     if (this.markerDict) {
