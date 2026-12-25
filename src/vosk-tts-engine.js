@@ -433,10 +433,15 @@
   function synthChunk(chunk, rate, speakerId) {
     var cfg = state.config;
     var inf = cfg.inference || {};
-    var noise = inf.noise_level !== undefined ? inf.noise_level : 0.8;
-    var durNoise = inf.duration_noise_level !== undefined ? inf.duration_noise_level : 0.8;
+    var noiseVal = inf.noise_level !== undefined ? inf.noise_level : 0.8;
+    var durNoiseVal = inf.duration_noise_level !== undefined ? inf.duration_noise_level : 0.8;
+    var noise = typeof noiseVal === 'number' && Number.isFinite(noiseVal) ? noiseVal : 0.8;
+    var durNoise = typeof durNoiseVal === 'number' && Number.isFinite(durNoiseVal) ? durNoiseVal : 0.8;
     var scale = inf.scale !== undefined ? inf.scale : 1.0;
-    var speechRate = sanitizeRate(rate) * (inf.speech_rate !== undefined ? inf.speech_rate : 1.0);
+    // Guard against invalid config.inference.speech_rate (0/negative/NaN)
+    // producing Infinity/NaN/negative duration scales in the ONNX feeds.
+    var speechRate = sanitizeRate(sanitizeRate(rate) *
+      (inf.speech_rate !== undefined ? inf.speech_rate : 1.0));
     chunk = chunk.trim().replace(/—/g, '-');
     chunk = injectCustomStress(chunk);
     var mt = cfg.model_type || '';
@@ -521,7 +526,14 @@
   // задаётся нативно через scales модели — это звучит естественнее, чем ускорение готовой
   // записи через audio.playbackRate (не «съедает» фонемы на 2x).
   function speak(text, rate, speakerId, onend, onerror) {
-    var handle = { engine: 'vosk', cancelled: false };
+    var handle = { engine: 'vosk', cancelled: false, onend: onend, onerror: onerror };
+    // A newer utterance replaces the single shared <audio> element; end the
+    // superseded handle explicitly so its caller's callback cannot hang forever.
+    var prev = currentHandle;
+    if (prev && prev !== handle) {
+      prev.cancelled = true;
+      if (typeof prev.onend === 'function') prev.onend();
+    }
     var releaseAudioUrl = function () {
       if (currentObjectUrl) { try { URL.revokeObjectURL(currentObjectUrl); } catch (_) {} currentObjectUrl = null; }
     };
@@ -563,7 +575,7 @@
     // FullUser API allows cancel() without a handle: still cancel the
     // in-flight utterance so its stale onended/onerror cannot fire later.
     else if (currentHandle) currentHandle.cancelled = true;
-    currentHandle = null;
+    if (!handle || currentHandle === handle) currentHandle = null;
     if (audioEl) {
       try { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); } catch (_) {}
     }

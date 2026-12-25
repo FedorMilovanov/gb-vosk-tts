@@ -27,6 +27,7 @@
 
   function g2pConvert(stressword) {
     if (typeof stressword !== 'string' || !stressword) return '';
+    stressword = stressword.toLowerCase();
     var chars = '#' + stressword + '#';
     // assign stress marks: '+' marks the NEXT char as stressed
     var sp = [];
@@ -76,7 +77,7 @@
       if (s1 === -1) continue;
       var s2 = line.indexOf(' ', s1 + 1);
       if (s2 === -1) continue;
-      var word = line.slice(0, s1);
+      var word = line.slice(0, s1).toLowerCase();
       var prob = parseFloat(line.slice(s1 + 1, s2));
       var phones = line.slice(s2 + 1).trim();
       if (!Number.isFinite(prob) || !phones) continue;
@@ -127,7 +128,7 @@
 
   function WordPieceTokenizer(vocabText) {
     this.vocab = new Map();
-    var lines = vocabText.split('\n');
+    var lines = String(vocabText == null ? '' : vocabText).split('\n');
     for (var i = 0; i < lines.length; i++) {
       var tok = lines[i].replace(/[\r\n]+$/, '');
       if (tok.length || i < lines.length - 1) this.vocab.set(tok, i);
@@ -202,6 +203,7 @@
     var raw = String(numStr).trim();
     var negative = raw.charAt(0) === '-';
     if (negative) raw = raw.slice(1).trim();
+    if (!/^\d+$/.test(raw)) return '';
     raw = raw.replace(/^0+/, '') || '0';
     var num = parseInt(raw, 10);
     if (isNaN(num)) return '';
@@ -375,13 +377,14 @@
     }
     phonemes.push('$');
     var ids = [];
+    var blank = map['_'] !== undefined ? map['_'] : 0;
     var first = mapGet(phonemes[0]);
     if (Array.isArray(first)) {
       ids = ids.concat(first);
-      for (var k = 1; k < phonemes.length; k++) { ids.push(0); ids = ids.concat(mapGet(phonemes[k])); }
+      for (var k = 1; k < phonemes.length; k++) { ids.push(blank); ids = ids.concat(mapGet(phonemes[k])); }
     } else {
       ids.push(first);
-      for (var k2 = 1; k2 < phonemes.length; k2++) { ids.push(0); ids.push(mapGet(phonemes[k2])); }
+      for (var k2 = 1; k2 < phonemes.length; k2++) { ids.push(blank); ids.push(mapGet(phonemes[k2])); }
     }
     return ids;
   }

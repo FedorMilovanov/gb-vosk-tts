@@ -161,7 +161,9 @@
 
   function StressLookup(opts) {
     opts = opts || {};
-    this.customTerms = opts.customTerms || null; // Map<string,string> word -> "+"-marked spelling
+    var custom = opts.customTerms || null; // Map or plain object: word -> "+"-marked spelling
+    this.customTerms = custom instanceof Map ? custom
+      : (custom && typeof custom === 'object' ? new Map(Object.entries(custom)) : null);
     this.markerDict = opts.markerDictBuffer ? new StressMarkerDict(opts.markerDictBuffer) : null;
   }
 
@@ -171,7 +173,10 @@
   StressLookup.prototype.getPlusForm = function (word) {
     if (typeof word !== 'string' || !word) return null;
     var w = word.toLowerCase();
-    if (this.customTerms && this.customTerms.has(w)) return this.customTerms.get(w);
+    if (this.customTerms && this.customTerms.has(w)) {
+      var customVal = this.customTerms.get(w);
+      if (typeof customVal === 'string' && customVal) return customVal;
+    }
     if (this.markerDict) {
       var hit = this.markerDict.lookup(w);
       if (hit) return toVoskPlus(hit);
