@@ -26,6 +26,7 @@
   var VOWELS = { 'а':'a','я':'a','у':'u','ю':'u','о':'o','ё':'o','э':'e','е':'e','и':'i','ы':'y' };
 
   function g2pConvert(stressword) {
+    if (typeof stressword !== 'string' || !stressword) return '';
     var chars = '#' + stressword + '#';
     // assign stress marks: '+' marks the NEXT char as stressed
     var sp = [];
@@ -78,7 +79,7 @@
       var word = line.slice(0, s1);
       var prob = parseFloat(line.slice(s1 + 1, s2));
       var phones = line.slice(s2 + 1).replace(/[\r\n]+$/, '');
-      if ((probs.get(word) || 0) < prob) {
+      if (!probs.has(word) || probs.get(word) < prob) {
         dic.set(word, phones);
         probs.set(word, prob);
       }
@@ -100,7 +101,7 @@
     for (var i = 0; i < text.length; i++) {
       var ch = text[i];
       var cp = ch.charCodeAt(0);
-      if (cp === 0 || cp === 0xFFFD) continue;
+      if (cp === 0xFFFD || (cp < 32 && cp !== 9 && cp !== 10 && cp !== 13) || cp === 127) continue;
       if (ch === '\t' || ch === '\n' || ch === '\r') { cleaned += ' '; continue; }
       cleaned += ch;
     }
@@ -130,9 +131,9 @@
       var tok = lines[i].replace(/[\r\n]+$/, '');
       if (tok.length || i < lines.length - 1) this.vocab.set(tok, i);
     }
-    this.unkId = this.vocab.get('[UNK]');
-    this.clsId = this.vocab.get('[CLS]');
-    this.sepId = this.vocab.get('[SEP]');
+    this.unkId = this.vocab.has('[UNK]') ? this.vocab.get('[UNK]') : 0;
+    this.clsId = this.vocab.has('[CLS]') ? this.vocab.get('[CLS]') : 0;
+    this.sepId = this.vocab.has('[SEP]') ? this.vocab.get('[SEP]') : 0;
   }
   WordPieceTokenizer.prototype.encode = function (text) {
     var words = basicTokenize(text);
@@ -197,10 +198,14 @@
     return forms[2];
   }
   function numberToWords(numStr) {
-    var num = parseInt(numStr, 10);
+    var raw = String(numStr).trim();
+    var negative = raw.charAt(0) === '-';
+    if (negative) raw = raw.slice(1).trim();
+    var num = parseInt(raw, 10);
     if (isNaN(num)) return '';
-    if (num === 0) return 'ноль';
-    if (num >= 1e12) return numStr.split('').map(function (d) { return UNITS[+d] || 'ноль'; }).join(' ');
+    var prefix = negative && num > 0 ? 'минус ' : '';
+    if (num === 0) return negative ? 'минус ноль' : 'ноль';
+    if (num >= 1e12) return prefix + raw.split('').map(function (d) { return UNITS[+d] || 'ноль'; }).join(' ');
     var groups = [ // [divisor, feminine, forms]
       [1e9, false, ['миллиард', 'миллиарда', 'миллиардов']],
       [1e6, false, ['миллион', 'миллиона', 'миллионов']],
@@ -218,7 +223,7 @@
       }
     }
     if (rest) out = out.concat(tripletToWords(rest, false));
-    return out.join(' ');
+    return prefix + out.join(' ');
   }
 
   function normalizeText(text) {
@@ -385,7 +390,7 @@
     var sel = [];
     for (var i = 0; i < tokens.length; i++) {
       var t = tokens[i];
-      if (t[0] === '#') continue;
+      if (!t || t[0] === '#') continue;
       if (nopunc && /^[-,.?!;:"]/.test(t)) continue;
       sel.push(i);
     }
@@ -397,7 +402,8 @@
     var out = new Int16Array(f32.length);
     var s = (scale === undefined ? 1.0 : scale) * 32767.0;
     for (var i = 0; i < f32.length; i++) {
-      var v = f32[i] * s;
+      var raw = f32[i] * s;
+      var v = Number.isFinite(raw) ? raw : 0;
       if (v > 32767) v = 32767;
       if (v < -32767) v = -32767;
       out[i] = v | 0;
@@ -405,6 +411,9 @@
     return out;
   }
   function int16ToWav(pcm, sampleRate) {
+    if (!Number.isInteger(sampleRate) || sampleRate <= 0 || sampleRate > 0xFFFFFFFF) {
+      throw new RangeError('sampleRate must be a positive 32-bit integer');
+    }
     var buf = new ArrayBuffer(44 + pcm.length * 2);
     var dv = new DataView(buf);
     function ws(off, s) { for (var i = 0; i < s.length; i++) dv.setUint8(off + i, s.charCodeAt(i)); }
@@ -418,8 +427,24 @@
   }
 
   /* ============ sentence chunking ============ */
+  function splitByLength(text, maxLen) {
+    var out = [];
+    var rest = text.trim();
+    while (rest.length > maxLen) {
+      var window = rest.slice(0, maxLen + 1);
+      var cut = window.lastIndexOf(' ');
+      if (cut <= 0) cut = maxLen;
+      var piece = rest.slice(0, cut).trim();
+      if (piece) out.push(piece);
+      rest = rest.slice(cut).trim();
+    }
+    if (rest) out.push(rest);
+    return out;
+  }
+
   function splitSentences(text, maxLen) {
-    maxLen = maxLen || 400;
+    if (typeof maxLen !== 'number' || !Number.isFinite(maxLen) || maxLen < 1) maxLen = 400;
+    maxLen = Math.floor(maxLen);
     var parts = text.split(/([.!?]+\s+)/);
     var chunks = [];
     var buf = '';
@@ -427,13 +452,13 @@
       buf += parts[i];
       if (buf.length >= maxLen && i % 2 === 1) {
         var tr = buf.trim();
-        if (tr) chunks.push(tr);
+        if (tr) chunks = chunks.concat(splitByLength(tr, maxLen));
         buf = '';
       }
     }
     var last = buf.trim();
-    if (last) chunks.push(last);
-    if (!chunks.length && text.trim()) chunks.push(text.trim());
+    if (last) chunks = chunks.concat(splitByLength(last, maxLen));
+    if (!chunks.length && text.trim()) chunks = chunks.concat(splitByLength(text.trim(), maxLen));
     return chunks;
   }
 
