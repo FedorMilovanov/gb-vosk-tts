@@ -135,7 +135,12 @@
     Object.keys(unzipped).forEach(function (name) {
       for (var i = 0; i < byLen.length; i++) {
         var n = byLen[i];
-        if (name.endsWith('/' + n) || name === n) { files[n] = unzipped[name]; break; }
+        if (name.endsWith('/' + n) || name === n) {
+          if (Object.prototype.hasOwnProperty.call(files, n)) {
+            throw new Error('vosk model archive: duplicate/conflicting member for ' + n);
+          }
+          files[n] = unzipped[name]; break;
+        }
       }
     });
     if (!files['model.onnx'] || !files['dictionary'] || !files['config.json']) {
@@ -243,12 +248,12 @@
       var t = out[state.bertSess.outputNames[0]];
       var dims = t.dims.slice();
       if (dims.length === 3 && dims[0] === 1) dims = dims.slice(1);
-      var hid = dims[1];
+      var hid = dims[dims.length - 1];
       var sel = VoskTTSCore.selectBertRows(enc.tokens, nopunc);
       var rows = [];
       for (var i = 0; i < sel.length; i++) {
         var start = sel[i] * hid;
-        rows.push(t.data.subarray(start, start + hid));
+        rows.push(start + hid <= t.data.length ? t.data.subarray(start, start + hid) : new Float32Array(hid));
       }
       return { rows: rows, hidden: hid };
     });
@@ -328,7 +333,10 @@
     // sequences (e.g. "IIII", "VV") and most incidental all-caps Latin
     // words that happen to use only I/V/X/L/C/D/M — real prose essentially
     // never contains standalone valid-roman-numeral Latin tokens.
-    return text.replace(/\b[IVXLCDM]{1,15}\b/g, function (m) {
+    // Require >=2 chars: a standalone Latin "I" (or "X"/"C"/"D"/"M") is an
+    // ordinary English token, not a Roman numeral; single-letter Roman
+    // centuries ("I век") are already handled by expandCenturyOrdinals above.
+    return text.replace(/\b[IVXLCDM]{2,15}\b/g, function (m) {
       var n = romanToArabic(m);
       if (n === null || n <= 0 || n > 3999 || arabicToRoman(n) !== m) return m;
       return String(n);
@@ -491,7 +499,7 @@
     if (!audioEl) {
       audioEl = document.createElement('audio');
       audioEl.style.display = 'none';
-      document.body.appendChild(audioEl);
+      (document.body || document.documentElement).appendChild(audioEl);
     }
     return audioEl;
   }
@@ -514,12 +522,17 @@
   // записи через audio.playbackRate (не «съедает» фонемы на 2x).
   function speak(text, rate, speakerId, onend, onerror) {
     var handle = { engine: 'vosk', cancelled: false };
+    var releaseAudioUrl = function () {
+      if (currentObjectUrl) { try { URL.revokeObjectURL(currentObjectUrl); } catch (_) {} currentObjectUrl = null; }
+    };
     var done = function () {
       if (currentHandle === handle) currentHandle = null;
+      releaseAudioUrl();
       if (!handle.cancelled && typeof onend === 'function') onend();
     };
     var fail = function (err) {
       if (currentHandle === handle) currentHandle = null;
+      releaseAudioUrl();
       if (!handle.cancelled && typeof onerror === 'function') onerror(err);
     };
     currentHandle = handle;

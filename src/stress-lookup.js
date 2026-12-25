@@ -121,28 +121,33 @@
     if (typeof word !== 'string' || !word) return null;
     var self = this;
     var result = null;
-    var candidate = [];
-
-    function dfs(j, i) {
-      if (result) return; // first match wins
+    // Iterative depth-first search with an explicit stack: a recursive DFS
+    // overflows the JS call stack on very long words (~5-10k chars). Each
+    // frame carries its own output prefix so siblings cannot clobber each
+    // other's candidate path.
+    var stack = [[0, 0, '']];
+    while (stack.length && !result) {
+      var frame = stack.pop();
+      var j = frame[0], i = frame[1], prefix = frame[2];
+      if (i >= word.length) continue;
       var edges = self._nodeEdges(j);
-      for (var r = 0; r < edges.length && !result; r++) {
+      // Push in reverse so the leftmost edge is explored first, preserving
+      // the original first-match-wins order.
+      for (var r = edges.length - 1; r >= 0 && !result; r--) {
         var edge = edges[r];
         var label = edge >>> 24;
         var k = (edge & 0xffffff) >>> 2;
-        if (i >= word.length) continue;
         var wantByte = PLAIN_BYTE.get(word.charCodeAt(i));
         if (wantByte === undefined || BASE_BYTE.get(label) !== wantByte) continue;
-        candidate[i] = OUTPUT_STR.get(label);
+        var outStr = OUTPUT_STR.get(label);
+        if (outStr === undefined) continue;
         if (i === word.length - 1 && (edge & 1)) {
-          result = candidate.slice(0, word.length).join('');
+          result = prefix + outStr;
         } else if (k < self.fsa.length) {
-          dfs(k, i + 1);
+          stack.push([k, i + 1, prefix + outStr]);
         }
       }
     }
-
-    dfs(0, 0);
     return result;
   };
 
