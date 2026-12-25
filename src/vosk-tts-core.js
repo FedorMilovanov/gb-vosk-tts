@@ -137,7 +137,7 @@
     this.sepId = this.vocab.has('[SEP]') ? this.vocab.get('[SEP]') : 0;
   }
   WordPieceTokenizer.prototype.encode = function (text) {
-    var words = basicTokenize(text);
+    var words = basicTokenize(typeof text === 'string' ? text : '');
     var tokens = ['[CLS]'];
     var ids = [this.clsId];
     for (var w = 0; w < words.length; w++) {
@@ -202,6 +202,7 @@
     var raw = String(numStr).trim();
     var negative = raw.charAt(0) === '-';
     if (negative) raw = raw.slice(1).trim();
+    raw = raw.replace(/^0+/, '') || '0';
     var num = parseInt(raw, 10);
     if (isNaN(num)) return '';
     var prefix = negative && num > 0 ? 'минус ' : '';
@@ -414,8 +415,11 @@
     return out;
   }
   function int16ToWav(pcm, sampleRate) {
-    if (!Number.isInteger(sampleRate) || sampleRate <= 0 || sampleRate > 0xFFFFFFFF) {
-      throw new RangeError('sampleRate must be a positive 32-bit integer');
+    if (!Number.isInteger(sampleRate) || sampleRate <= 0 || sampleRate > 0x7FFFFFFF) {
+      throw new RangeError('sampleRate must be a positive 31-bit integer');
+    }
+    if (!Number.isInteger(pcm.length) || pcm.length > Math.floor((0xFFFFFFFF - 36) / 2)) {
+      throw new RangeError('PCM too large for 32-bit RIFF header');
     }
     var buf = new ArrayBuffer(44 + pcm.length * 2);
     var dv = new DataView(buf);
@@ -446,6 +450,7 @@
   }
 
   function splitSentences(text, maxLen) {
+    text = String(text == null ? '' : text);
     if (typeof maxLen !== 'number' || !Number.isFinite(maxLen) || maxLen < 1) maxLen = 400;
     maxLen = Math.floor(maxLen);
     var parts = text.split(/([.!?]+\s+)/);
