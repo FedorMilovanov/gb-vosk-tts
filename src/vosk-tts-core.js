@@ -78,7 +78,8 @@
       if (s2 === -1) continue;
       var word = line.slice(0, s1);
       var prob = parseFloat(line.slice(s1 + 1, s2));
-      var phones = line.slice(s2 + 1).replace(/[\r\n]+$/, '');
+      var phones = line.slice(s2 + 1).trim();
+      if (!Number.isFinite(prob) || !phones) continue;
       if (!probs.has(word) || probs.get(word) < prob) {
         dic.set(word, phones);
         probs.set(word, prob);
@@ -101,7 +102,7 @@
     for (var i = 0; i < text.length; i++) {
       var ch = text[i];
       var cp = ch.charCodeAt(0);
-      if (cp === 0xFFFD || (cp < 32 && cp !== 9 && cp !== 10 && cp !== 13) || cp === 127) continue;
+      if (cp === 0xFFFD || (cp < 32 && cp !== 9 && cp !== 10 && cp !== 13) || (cp >= 0x7F && cp <= 0x9F)) continue;
       if (ch === '\t' || ch === '\n' || ch === '\r') { cleaned += ' '; continue; }
       cleaned += ch;
     }
@@ -399,8 +400,10 @@
 
   /* ============ WAV encode ============ */
   function floatToInt16(f32, scale) {
+    var s = scale === undefined ? 1.0 : scale;
+    if (!Number.isFinite(s) || s < 0) throw new RangeError('scale must be a finite non-negative number');
+    s *= 32767.0;
     var out = new Int16Array(f32.length);
-    var s = (scale === undefined ? 1.0 : scale) * 32767.0;
     for (var i = 0; i < f32.length; i++) {
       var raw = f32[i] * s;
       var v = Number.isFinite(raw) ? raw : 0;

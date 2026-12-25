@@ -53,6 +53,11 @@
 
   var state = { loading: null, ready: false, config: null, dic: null, tok: null, sess: null, bertSess: null, stressLookup: null };
   var audioEl = null;
+  var currentHandle = null;
+  function sanitizeRate(rate) {
+    var r = Number(rate);
+    return Number.isFinite(r) && r > 0 ? r : 1;
+  }
 
   function fetchStressLookup() {
     // Small same-origin assets (~700KB total) — no reason to gate the whole
@@ -94,18 +99,26 @@
   function idbGet(key) {
     return idbOpen().then(function (db) {
       return new Promise(function (resolve, reject) {
-        var t = db.transaction('files').objectStore('files').get(key);
-        t.onsuccess = function () { resolve(t.result || null); };
-        t.onerror = function () { reject(t.error); };
+        var t = db.transaction('files');
+        var req = t.objectStore('files').get(key);
+        var value;
+        req.onsuccess = function () { value = req.result || null; };
+        req.onerror = function () { db.close(); reject(req.error); };
+        t.oncomplete = function () { db.close(); resolve(value); };
+        t.onerror = function () { db.close(); reject(t.error); };
+        t.onabort = function () { db.close(); reject(t.error); };
       });
     });
   }
   function idbSet(key, val) {
     return idbOpen().then(function (db) {
       return new Promise(function (resolve, reject) {
-        var t = db.transaction('files', 'readwrite').objectStore('files').put(val, key);
-        t.onsuccess = function () { resolve(); };
-        t.onerror = function () { reject(t.error); };
+        var t = db.transaction('files', 'readwrite');
+        var req = t.objectStore('files').put(val, key);
+        req.onerror = function () { db.close(); reject(req.error); };
+        t.oncomplete = function () { db.close(); resolve(); };
+        t.onerror = function () { db.close(); reject(t.error); };
+        t.onabort = function () { db.close(); reject(t.error); };
       });
     });
   }
@@ -378,7 +391,16 @@
   function expandSiteAbbreviations(text) {
     var out = text;
     for (var i = 0; i < SITE_ABBREVIATIONS.length; i++) {
-      out = out.split(SITE_ABBREVIATIONS[i][0]).join(SITE_ABBREVIATIONS[i][1]);
+      var abbr = SITE_ABBREVIATIONS[i][0];
+      var escaped = abbr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      var bare = escaped.replace(/\\\.$/, '');
+      // Require a non-word/non-digit boundary before the abbreviation so
+      // "11 Цар." can't match the trailing "1 Цар." substring and inject a
+      // spurious "один" before "первая книга Царств". A following letter is
+      // likewise rejected, while a following digit after the period is fine.
+      var re = new RegExp('(?<![А-Яа-яЁёA-Za-z0-9])' + bare + '\\.(?![А-Яа-яЁёA-Za-z])', 'g');
+      var replacement = SITE_ABBREVIATIONS[i][1];
+      out = out.replace(re, function () { return replacement; });
     }
     return expandRomanNumerals(expandCenturyOrdinals(out));
   }
@@ -406,7 +428,7 @@
     var noise = inf.noise_level !== undefined ? inf.noise_level : 0.8;
     var durNoise = inf.duration_noise_level !== undefined ? inf.duration_noise_level : 0.8;
     var scale = inf.scale !== undefined ? inf.scale : 1.0;
-    var speechRate = rate * (inf.speech_rate !== undefined ? inf.speech_rate : 1.0);
+    var speechRate = sanitizeRate(rate) * (inf.speech_rate !== undefined ? inf.speech_rate : 1.0);
     chunk = chunk.trim().replace(/—/g, '-');
     chunk = injectCustomStress(chunk);
     var mt = cfg.model_type || '';
@@ -492,26 +514,43 @@
   // записи через audio.playbackRate (не «съедает» фонемы на 2x).
   function speak(text, rate, speakerId, onend, onerror) {
     var handle = { engine: 'vosk', cancelled: false };
-    var norm = VoskTTSCore.normalizeText(expandSiteAbbreviations(text));
-    if (!norm) { setTimeout(function () { if (!handle.cancelled) onend(); }, 0); return handle; }
-    synthChunk(norm, rate || 1, speakerId || 0).then(function (pcm) {
-      if (handle.cancelled) return;
-      var a = getAudioEl();
-      var wav = VoskTTSCore.int16ToWav(pcm, SAMPLE_RATE);
-      a.onended = function () { if (!handle.cancelled) onend(); };
-      a.onerror = function (e) { if (!handle.cancelled) onerror(e); };
-      setAudioSrc(a, new Blob([wav], { type: 'audio/wav' }));
-      a.playbackRate = 1;
-      var p = a.play();
-      if (p && p.catch) p.catch(function (e) { if (!handle.cancelled) onerror(e); });
-    }).catch(function (err) {
-      if (!handle.cancelled) onerror(err);
-    });
+    var done = function () {
+      if (currentHandle === handle) currentHandle = null;
+      if (!handle.cancelled && typeof onend === 'function') onend();
+    };
+    var fail = function (err) {
+      if (currentHandle === handle) currentHandle = null;
+      if (!handle.cancelled && typeof onerror === 'function') onerror(err);
+    };
+    currentHandle = handle;
+    // speak() is a documented entry point: callers may not have called
+    // ensureLoaded() first, so load on demand instead of crashing on null state.
+    var start = function () {
+      var norm = VoskTTSCore.normalizeText(expandSiteAbbreviations(String(text)));
+      if (!norm) { setTimeout(done, 0); return; }
+      synthChunk(norm, sanitizeRate(rate), speakerId || 0).then(function (pcm) {
+        if (handle.cancelled) return;
+        var a = getAudioEl();
+        var wav = VoskTTSCore.int16ToWav(pcm, SAMPLE_RATE);
+        a.onended = done;
+        a.onerror = fail;
+        setAudioSrc(a, new Blob([wav], { type: 'audio/wav' }));
+        a.playbackRate = 1;
+        var p = a.play();
+        if (p && p.catch) p.catch(fail);
+      }).catch(fail);
+    };
+    if (state.ready) start();
+    else ensureLoaded().then(function () { if (!handle.cancelled) start(); }).catch(fail);
     return handle;
   }
 
   function cancel(handle) {
     if (handle) handle.cancelled = true;
+    // FullUser API allows cancel() without a handle: still cancel the
+    // in-flight utterance so its stale onended/onerror cannot fire later.
+    else if (currentHandle) currentHandle.cancelled = true;
+    currentHandle = null;
     if (audioEl) {
       try { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); } catch (_) {}
     }
