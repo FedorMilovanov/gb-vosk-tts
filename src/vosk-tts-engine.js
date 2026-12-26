@@ -128,6 +128,18 @@
       });
     });
   }
+  function idbDelete(key) {
+    return idbOpen().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var t = db.transaction('files', 'readwrite');
+        var req = t.objectStore('files').delete(key);
+        req.onerror = function () { db.close(); reject(req.error); };
+        t.oncomplete = function () { db.close(); resolve(); };
+        t.onerror = function () { db.close(); reject(t.error); };
+        t.onabort = function () { db.close(); reject(t.error); };
+      });
+    });
+  }
 
   function extractZip(u8) {
     var unzipped = fflate.unzipSync(u8, {
@@ -185,14 +197,16 @@
   // stale/mismatched cached model from IndexedDB under the old URL's entry.
   function fetchModelFiles() {
     return idbGet(MODEL_URL).then(function (cached) {
-      if (cached) return cached;
+      if (cached) return { files: cached, fromCache: true };
       return fetch(MODEL_URL).then(function (resp) {
         if (!resp.ok) throw new Error('model download HTTP ' + resp.status);
         return resp.arrayBuffer();
       }).then(function (buf) {
         return verifyModelIntegrity(buf).then(function () {
           var files = extractZip(new Uint8Array(buf));
-          return idbSet(MODEL_URL, files).then(function () { return files; });
+          return idbSet(MODEL_URL, files).then(function () {
+            return { files: files, fromCache: false };
+          });
         });
       });
     });
@@ -200,9 +214,30 @@
 
   function sliceBuf(u8) { return u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength); }
 
+  function disposeSession(s) {
+    if (s && typeof s.dispose === 'function') {
+      try { s.dispose(); } catch (_) {}
+    }
+  }
+  function resetSessionState() {
+    // A failed ensureLoaded() must not leave half-built ONNX sessions or
+    // config behind: each retry would otherwise allocate new 180MB WASM
+    // sessions without releasing the orphans, leaking memory on every click.
+    disposeSession(state.sess);
+    disposeSession(state.bertSess);
+    state.sess = null;
+    state.bertSess = null;
+    state.tok = null;
+    state.config = null;
+    state.dic = null;
+    state.ready = false;
+  }
+
   function ensureLoaded() {
     if (state.ready) return Promise.resolve();
     if (state.loading) return state.loading;
+    var fromCache = false;
+    resetSessionState();
     state.loading = Promise.all([
       window.VoskTTSCore ? Promise.resolve() : loadScript(CORE_SRC),
       window.VoskStressLookup ? Promise.resolve() : loadScript(STRESS_LOOKUP_SRC),
@@ -213,26 +248,45 @@
       ort.env.wasm.numThreads = 1;
       return Promise.all([fetchModelFiles(), fetchStressLookup()]);
     }).then(function (results) {
-      var files = results[0];
+      var files = results[0].files;
+      fromCache = results[0].fromCache;
       state.stressLookup = results[1];
       var td = new TextDecoder('utf-8');
       state.config = JSON.parse(td.decode(files['config.json']));
       state.dic = VoskTTSCore.parseDictionary(td.decode(files['dictionary']));
       var hasBert = files['bert/model.onnx'] && files['bert/vocab.txt'];
-      return Promise.all([
+      // allSettled ensures a WASM failure in one session can't orphan the
+      // other session created in parallel (even if it resolves later).
+      return Promise.allSettled([
         ort.InferenceSession.create(sliceBuf(files['model.onnx']), { executionProviders: ['wasm'] }),
         hasBert
           ? ort.InferenceSession.create(sliceBuf(files['bert/model.onnx']), { executionProviders: ['wasm'] })
           : Promise.resolve(null)
-      ]).then(function (sessions) {
-        state.sess = sessions[0];
-        state.bertSess = sessions[1];
+      ]).then(function (settled) {
+        var err = null;
+        for (var i = 0; i < settled.length; i++) {
+          if (settled[i].status === 'rejected' && !err) err = settled[i].reason;
+        }
+        if (err) {
+          for (var k = 0; k < settled.length; k++) {
+            if (settled[k].status === 'fulfilled') disposeSession(settled[k].value);
+          }
+          throw err;
+        }
+        state.sess = settled[0].value;
+        state.bertSess = settled[1] ? settled[1].value : null;
         if (state.bertSess) state.tok = new VoskTTSCore.WordPieceTokenizer(td.decode(files['bert/vocab.txt']));
         state.ready = true;
       });
     }).catch(function (err) {
-      state.loading = null; // allow retry on the next play click
-      throw err;
+      resetSessionState();
+      // A truncated/corrupt IndexedDB cache entry would otherwise fail every
+      // future playback forever: evict it so the next play click re-downloads.
+      var evict = fromCache ? idbDelete(MODEL_URL).catch(function () {}) : Promise.resolve();
+      return evict.then(function () {
+        state.loading = null; // allow retry on the next play click
+        throw err;
+      });
     });
     return state.loading;
   }
