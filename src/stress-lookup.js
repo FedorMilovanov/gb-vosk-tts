@@ -161,7 +161,20 @@
 
   function StressLookup(opts) {
     opts = opts || {};
-    this.customTerms = opts.customTerms || null; // Map<string,string> word -> "+"-marked spelling
+    // Normalize keys to lowercase: getPlusForm() always lowercases the lookup
+    // word, so uppercase/mixed-case keys would otherwise never match.
+    var custom = opts.customTerms || null; // Map or plain object: word -> "+"-marked spelling
+    var normalized = null;
+    if (custom instanceof Map) {
+      normalized = new Map();
+      custom.forEach(function (val, key) {
+        if (typeof key === 'string') normalized.set(key.toLowerCase(), val);
+      });
+    } else if (custom && typeof custom === 'object') {
+      normalized = new Map();
+      Object.keys(custom).forEach(function (key) { normalized.set(key.toLowerCase(), custom[key]); });
+    }
+    this.customTerms = normalized && normalized.size ? normalized : null;
     this.markerDict = opts.markerDictBuffer ? new StressMarkerDict(opts.markerDictBuffer) : null;
   }
 
@@ -171,7 +184,10 @@
   StressLookup.prototype.getPlusForm = function (word) {
     if (typeof word !== 'string' || !word) return null;
     var w = word.toLowerCase();
-    if (this.customTerms && this.customTerms.has(w)) return this.customTerms.get(w);
+    if (this.customTerms && this.customTerms.has(w)) {
+      var customVal = this.customTerms.get(w);
+      if (typeof customVal === 'string' && customVal) return customVal;
+    }
     if (this.markerDict) {
       var hit = this.markerDict.lookup(w);
       if (hit) return toVoskPlus(hit);
