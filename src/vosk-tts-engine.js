@@ -597,6 +597,13 @@
   }
   function isReady() { return state.ready; }
 
+  // BERT-base position embeddings cap at 512 tokens ([CLS] + [SEP] reserved),
+  // and a single whole-article ONNX call would also allocate one huge WAV Blob.
+  // Split well below that cap on sentence/word boundaries and play chunks
+  // sequentially through the shared <audio> element, invoking onend/onerror
+  // exactly once for the whole utterance.
+  var MAX_SPEAK_CHUNK_CHARS = 280;
+
   // rate: множитель скорости диктора (та же localStorage-скорость, что и у Web Speech);
   // задаётся нативно через scales модели — это звучит естественнее, чем ускорение готовой
   // записи через audio.playbackRate (не «съедает» фонемы на 2x).
@@ -638,18 +645,32 @@
     // ensureLoaded() first, so load on demand instead of crashing on null state.
     var start = function () {
       var norm = VoskTTSCore.normalizeText(expandSiteAbbreviations(String(text)));
-      if (!norm) { setTimeout(done, 0); return; }
-      synthChunk(norm, sanitizeRate(rate), speakerId || 0).then(function (pcm) {
-        if (handle.cancelled) return;
-        var a = getAudioEl();
-        var wav = VoskTTSCore.int16ToWav(pcm, SAMPLE_RATE);
-        a.onended = done;
-        a.onerror = fail;
-        setAudioSrc(a, new Blob([wav], { type: 'audio/wav' }), handle);
-        a.playbackRate = 1;
-        var p = a.play();
-        if (p && p.catch) p.catch(fail);
-      }).catch(fail);
+      var chunks = norm ? VoskTTSCore.splitSentences(norm, MAX_SPEAK_CHUNK_CHARS) : [];
+      if (!chunks.length) { setTimeout(done, 0); return; }
+      var safeRate = sanitizeRate(rate);
+      var spk = speakerId || 0;
+      var playNext = function (i) {
+        if (handle.cancelled || currentHandle !== handle) return;
+        synthChunk(chunks[i], safeRate, spk).then(function (pcm) {
+          if (handle.cancelled || currentHandle !== handle) return;
+          var a = getAudioEl();
+          var wav = VoskTTSCore.int16ToWav(pcm, SAMPLE_RATE);
+          a.onended = function () {
+            if (handle.cancelled || currentHandle !== handle) return;
+            releaseOwnUrl();
+            // Defer to a fresh task so setting the next src never runs
+            // reentrantly inside the browser's 'ended' event dispatch.
+            if (i + 1 < chunks.length) setTimeout(function () { playNext(i + 1); }, 0);
+            else done();
+          };
+          a.onerror = fail;
+          setAudioSrc(a, new Blob([wav], { type: 'audio/wav' }), handle);
+          a.playbackRate = 1;
+          var p = a.play();
+          if (p && p.catch) p.catch(fail);
+        }).catch(fail);
+      };
+      playNext(0);
     };
     if (state.ready) start();
     else ensureLoaded().then(function () { if (!handle.cancelled) start(); }).catch(fail);
