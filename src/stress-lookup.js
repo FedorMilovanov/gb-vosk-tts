@@ -161,9 +161,20 @@
 
   function StressLookup(opts) {
     opts = opts || {};
+    // Normalize keys to lowercase: getPlusForm() always lowercases the lookup
+    // word, so uppercase/mixed-case keys would otherwise never match.
     var custom = opts.customTerms || null; // Map or plain object: word -> "+"-marked spelling
-    this.customTerms = custom instanceof Map ? custom
-      : (custom && typeof custom === 'object' ? new Map(Object.entries(custom)) : null);
+    var normalized = null;
+    if (custom instanceof Map) {
+      normalized = new Map();
+      custom.forEach(function (val, key) {
+        if (typeof key === 'string') normalized.set(key.toLowerCase(), val);
+      });
+    } else if (custom && typeof custom === 'object') {
+      normalized = new Map();
+      Object.keys(custom).forEach(function (key) { normalized.set(key.toLowerCase(), custom[key]); });
+    }
+    this.customTerms = normalized && normalized.size ? normalized : null;
     this.markerDict = opts.markerDictBuffer ? new StressMarkerDict(opts.markerDictBuffer) : null;
   }
 

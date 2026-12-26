@@ -58,6 +58,12 @@
     var r = Number(rate);
     return Number.isFinite(r) && r > 0 ? r : 1;
   }
+  // User callbacks are untrusted: a throw must never abort engine state
+  // transitions (especially the synchronous supersede path inside speak()).
+  function safeCall(fn, arg) {
+    if (typeof fn !== 'function') return;
+    try { fn(arg); } catch (e) { console.error('[vosk-tts] user callback threw:', e); }
+  }
 
   function fetchStressLookup() {
     // Small same-origin assets (~700KB total) — no reason to gate the whole
@@ -509,12 +515,27 @@
     return audioEl;
   }
 
-  function setAudioSrc(a, blob) {
+  function setAudioSrc(a, blob, handle) {
     // Each chunk creates a fresh Blob URL — without revoking the previous one,
     // a long article (many chunks) leaks a Blob for the rest of the page's life.
     if (currentObjectUrl) { try { URL.revokeObjectURL(currentObjectUrl); } catch (_) {} }
-    currentObjectUrl = URL.createObjectURL(blob);
+    handle.objectUrl = URL.createObjectURL(blob);
+    currentObjectUrl = handle.objectUrl;
     a.src = currentObjectUrl;
+  }
+  // Single place that silences the shared <audio> element. Clearing handlers
+  // first prevents late error/ended events from invoking stale handle callbacks
+  // (which could otherwise revoke a newer utterance's Blob URL).
+  function stopAudio(revokeUrl) {
+    if (audioEl) {
+      audioEl.onended = null;
+      audioEl.onerror = null;
+      try { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); } catch (_) {}
+    }
+    if (revokeUrl && currentObjectUrl) {
+      try { URL.revokeObjectURL(currentObjectUrl); } catch (_) {}
+      currentObjectUrl = null;
+    }
   }
 
   function isSupported() {
@@ -527,27 +548,38 @@
   // записи через audio.playbackRate (не «съедает» фонемы на 2x).
   function speak(text, rate, speakerId, onend, onerror) {
     var handle = { engine: 'vosk', cancelled: false, onend: onend, onerror: onerror };
-    // A newer utterance replaces the single shared <audio> element; end the
-    // superseded handle explicitly so its caller's callback cannot hang forever.
+    // Only the active handle may release the shared Blob URL: a stale play()
+    // rejection or late onended must never revoke a newer utterance's audio.
+    var releaseOwnUrl = function () {
+      if (currentObjectUrl && currentObjectUrl === handle.objectUrl) {
+        try { URL.revokeObjectURL(currentObjectUrl); } catch (_) {}
+        currentObjectUrl = null;
+      }
+    };
+    var done = function () {
+      if (currentHandle !== handle) return;
+      currentHandle = null;
+      if (audioEl) { audioEl.onended = null; audioEl.onerror = null; }
+      releaseOwnUrl();
+      safeCall(handle.onend);
+    };
+    var fail = function (err) {
+      if (currentHandle !== handle) return;
+      currentHandle = null;
+      if (audioEl) { audioEl.onended = null; audioEl.onerror = null; }
+      releaseOwnUrl();
+      safeCall(handle.onerror, err);
+    };
+    // Silence superseded playback immediately (before the new synthesis
+    // finishes), then switch currentHandle BEFORE notifying the superseded
+    // handle so a reentrant cancel()/speak() acts on the new handle.
     var prev = currentHandle;
     if (prev && prev !== handle) {
       prev.cancelled = true;
-      if (typeof prev.onend === 'function') prev.onend();
+      stopAudio(true);
     }
-    var releaseAudioUrl = function () {
-      if (currentObjectUrl) { try { URL.revokeObjectURL(currentObjectUrl); } catch (_) {} currentObjectUrl = null; }
-    };
-    var done = function () {
-      if (currentHandle === handle) currentHandle = null;
-      releaseAudioUrl();
-      if (!handle.cancelled && typeof onend === 'function') onend();
-    };
-    var fail = function (err) {
-      if (currentHandle === handle) currentHandle = null;
-      releaseAudioUrl();
-      if (!handle.cancelled && typeof onerror === 'function') onerror(err);
-    };
     currentHandle = handle;
+    if (prev && prev !== handle) safeCall(prev.onend);
     // speak() is a documented entry point: callers may not have called
     // ensureLoaded() first, so load on demand instead of crashing on null state.
     var start = function () {
@@ -559,7 +591,7 @@
         var wav = VoskTTSCore.int16ToWav(pcm, SAMPLE_RATE);
         a.onended = done;
         a.onerror = fail;
-        setAudioSrc(a, new Blob([wav], { type: 'audio/wav' }));
+        setAudioSrc(a, new Blob([wav], { type: 'audio/wav' }), handle);
         a.playbackRate = 1;
         var p = a.play();
         if (p && p.catch) p.catch(fail);
@@ -571,15 +603,18 @@
   }
 
   function cancel(handle) {
-    if (handle) handle.cancelled = true;
-    // FullUser API allows cancel() without a handle: still cancel the
-    // in-flight utterance so its stale onended/onerror cannot fire later.
-    else if (currentHandle) currentHandle.cancelled = true;
-    if (!handle || currentHandle === handle) currentHandle = null;
-    if (audioEl) {
-      try { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); } catch (_) {}
+    if (handle) {
+      handle.cancelled = true;
+      // A stale/foreign handle must NOT tear down the shared <audio> element:
+      // that would silently kill a different active utterance.
+      if (handle !== currentHandle) return;
+    } else if (currentHandle) {
+      // FullUser API allows cancel() without a handle: still cancel the
+      // in-flight utterance so its stale onended/onerror cannot fire later.
+      currentHandle.cancelled = true;
     }
-    if (currentObjectUrl) { try { URL.revokeObjectURL(currentObjectUrl); } catch (_) {} currentObjectUrl = null; }
+    currentHandle = null;
+    stopAudio(true);
   }
 
   window.VoskTTSEngine = {
