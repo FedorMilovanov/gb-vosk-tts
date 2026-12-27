@@ -94,51 +94,66 @@
     });
   }
 
+  // IndexedDB is only a performance optimization (avoiding a 280MB download
+  // on repeat visits) — never a hard requirement for playback. Private mode,
+  // sandboxed frames, disabled storage, QuotaExceededError on the model blob,
+  // or an upgrade blocked by another tab must degrade to uncached playback
+  // instead of killing TTS or hanging ensureLoaded() forever.
+  function cacheUnavailable(op, err) {
+    console.warn('[vosk-tts] IndexedDB cache ' + op + ' unavailable, continuing uncached:', err);
+  }
   function idbOpen() {
     return new Promise(function (resolve, reject) {
-      var r = indexedDB.open(DB_NAME, 1);
-      r.onupgradeneeded = function () { r.result.createObjectStore('files'); };
+      var r;
+      try { r = indexedDB.open(DB_NAME, 1); } catch (e) { reject(e); return; }
+      r.onupgradeneeded = function () {
+        if (!r.result.objectStoreNames.contains('files')) r.result.createObjectStore('files');
+      };
       r.onsuccess = function () { resolve(r.result); };
-      r.onerror = function () { reject(r.error); };
+      r.onerror = function () { reject(r.error || new Error('IndexedDB open failed')); };
+      r.onblocked = function () { reject(new Error('IndexedDB upgrade blocked by another tab')); };
     });
   }
   function idbGet(key) {
     return idbOpen().then(function (db) {
       return new Promise(function (resolve, reject) {
-        var t = db.transaction('files');
+        var t;
+        try { t = db.transaction('files'); } catch (e) { db.close(); reject(e); return; }
         var req = t.objectStore('files').get(key);
         var value;
         req.onsuccess = function () { value = req.result || null; };
-        req.onerror = function () { db.close(); reject(req.error); };
+        req.onerror = function () { db.close(); reject(req.error || new Error('IndexedDB get failed')); };
         t.oncomplete = function () { db.close(); resolve(value); };
-        t.onerror = function () { db.close(); reject(t.error); };
-        t.onabort = function () { db.close(); reject(t.error); };
+        t.onerror = function () { db.close(); reject(t.error || new Error('IndexedDB read transaction failed')); };
+        t.onabort = function () { db.close(); reject(t.error || new Error('IndexedDB read transaction aborted')); };
       });
-    });
+    }).catch(function (err) { cacheUnavailable('read', err); return null; });
   }
   function idbSet(key, val) {
     return idbOpen().then(function (db) {
       return new Promise(function (resolve, reject) {
-        var t = db.transaction('files', 'readwrite');
+        var t;
+        try { t = db.transaction('files', 'readwrite'); } catch (e) { db.close(); reject(e); return; }
         var req = t.objectStore('files').put(val, key);
-        req.onerror = function () { db.close(); reject(req.error); };
+        req.onerror = function () { db.close(); reject(req.error || new Error('IndexedDB put failed')); };
         t.oncomplete = function () { db.close(); resolve(); };
-        t.onerror = function () { db.close(); reject(t.error); };
-        t.onabort = function () { db.close(); reject(t.error); };
+        t.onerror = function () { db.close(); reject(t.error || new Error('IndexedDB write transaction failed')); };
+        t.onabort = function () { db.close(); reject(t.error || new Error('IndexedDB write transaction aborted')); };
       });
-    });
+    }).catch(function (err) { cacheUnavailable('write', err); });
   }
   function idbDelete(key) {
     return idbOpen().then(function (db) {
       return new Promise(function (resolve, reject) {
-        var t = db.transaction('files', 'readwrite');
+        var t;
+        try { t = db.transaction('files', 'readwrite'); } catch (e) { db.close(); reject(e); return; }
         var req = t.objectStore('files').delete(key);
-        req.onerror = function () { db.close(); reject(req.error); };
+        req.onerror = function () { db.close(); reject(req.error || new Error('IndexedDB delete failed')); };
         t.oncomplete = function () { db.close(); resolve(); };
-        t.onerror = function () { db.close(); reject(t.error); };
-        t.onabort = function () { db.close(); reject(t.error); };
+        t.onerror = function () { db.close(); reject(t.error || new Error('IndexedDB delete transaction failed')); };
+        t.onabort = function () { db.close(); reject(t.error || new Error('IndexedDB delete transaction aborted')); };
       });
-    });
+    }).catch(function (err) { cacheUnavailable('evict', err); });
   }
 
   function extractZip(u8) {
