@@ -238,6 +238,13 @@
     t = t.replace(/…/g, '...');
     t = t.replace(/№/g, 'номер ');
     t = t.replace(/(\d)[.,](\d)/g, '$1 целых $2'); // decimals: "3,5" -> "3 целых 5" (still rough — no "десятых/сотых" magnitude — but reads as a number, not two unrelated digits joined by "и")
+    // Negative numbers: the \d+ pass below would otherwise strip the sign and
+    // leave a bare '-' pause ("-5" -> "- пять"). Require the minus to follow a
+    // non-word boundary so ranges ("1918-1921") and hyphenated tokens
+    // ("долг-5") keep their dash instead of gaining a spurious "минус".
+    t = t.replace(/(?<![\dA-Za-zА-Яа-яЁё])-\s*(\d+)/g, function (_, digits) {
+      return ' минус ' + numberToWords(digits) + ' ';
+    });
     t = t.replace(/\d+/g, function (m) { return ' ' + numberToWords(m) + ' '; });
     // drop words containing no Cyrillic at all (latin/tech tokens the model can't say)
     t = t.split(/(\s+)/).map(function (w) {
