@@ -234,10 +234,21 @@
     var t = String(text);
     t = t.replace(/[«»„“”"]/g, ' ');       // quotes confuse stream alignment; drop
     t = t.replace(/[()\[\]{}]/g, ', ');     // parens not in vosk punct model → soften to pause
-    t = t.replace(/[—–]/g, '-');
+    t = t.replace(/[—–\u2212]/g, '-'); // em/en dash and U+2212 minus fold to '-'
     t = t.replace(/…/g, '...');
     t = t.replace(/№/g, 'номер ');
     t = t.replace(/(\d)[.,](\d)/g, '$1 целых $2'); // decimals: "3,5" -> "3 целых 5" (still rough — no "десятых/сотых" magnitude — but reads as a number, not two unrelated digits joined by "и")
+    // Thousands grouping: Russian typography writes "1 000", "12 000 000"
+    // with a plain space, NBSP, narrow NBSP or thin space as separator.
+    // Join only well-formed groups (first group 1-3 digits, every later
+    // group exactly 3 digits); anything else (phone fragments "8 800 555
+    // 35 35", year lists "1921 1922") keeps reading number-by-number.
+    t = t.replace(/(?<![\dA-Za-zА-Яа-яЁё])(-)?\s*(\d+(?:[ \u00A0\u202F\u2009\u2007]\d+)+)/g, function (m, sign, digits) {
+      var parts = digits.split(/[ \u00A0\u202F\u2009\u2007]/);
+      var valid = parts[0].length <= 3 && parts.slice(1).every(function (p) { return p.length === 3; });
+      if (!valid) return m;
+      return ' ' + numberToWords((sign ? '-' : '') + parts.join('')) + ' ';
+    });
     // Negative numbers: the \d+ pass below would otherwise strip the sign and
     // leave a bare '-' pause ("-5" -> "- пять"). Require the minus to follow a
     // non-word boundary so ranges ("1918-1921") and hyphenated tokens
