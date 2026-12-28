@@ -238,6 +238,17 @@
     t = t.replace(/…/g, '...');
     t = t.replace(/№/g, 'номер ');
     t = t.replace(/(\d)[.,](\d)/g, '$1 целых $2'); // decimals: "3,5" -> "3 целых 5" (still rough — no "десятых/сотых" magnitude — but reads as a number, not two unrelated digits joined by "и")
+    // Percent: "%" must be spoken ("50%" -> "пятьдесят процентов"), not
+    // dropped by the final filter. Runs after the decimal pass, so a
+    // fractional percent already reads "... целых N" and takes the
+    // genitive singular "процента"; integers agree via pluralForm()
+    // (agreement depends only on the last digits, hence slice(-3)).
+    t = t.replace(/(целых\s+)?(\d+(?:[ \u00A0\u202F\u2009\u2007]\d{3})*)\s*%/g, function (m, fractional, digits) {
+      var clean = digits.replace(/[ \u00A0\u202F\u2009\u2007]/g, '');
+      var form = fractional ? 'процента'
+        : pluralForm(parseInt(clean.slice(-3), 10) || 0, ['процент', 'процента', 'процентов']);
+      return (fractional || '') + digits + ' ' + form;
+    });
     // Thousands grouping: Russian typography writes "1 000", "12 000 000"
     // with a plain space, NBSP, narrow NBSP or thin space as separator.
     // Join only well-formed groups (first group 1-3 digits, every later
